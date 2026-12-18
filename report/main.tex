@@ -1,0 +1,189 @@
+% ============================================================
+%  深圳大学实验报告（基于 Experiment-Report-Template-SZU）
+%  项目：P4 纯 NumPy 复现 OpenCLIP 图文双塔与检索
+%  编译：XeLaTeX；正文控制在 5 页内
+% ============================================================
+\documentclass[a4paper,10pt]{article}
+
+\usepackage{fontspec}
+\usepackage{xeCJK}
+% 本地 Windows 用 SimSun，Overleaf 自动回退到 Noto（模板原字体）
+\IfFontExistsTF{SimSun}
+  {\setCJKmainfont{SimSun}}
+  {\setCJKmainfont{Noto Serif CJK SC}}
+\usepackage{geometry}
+\geometry{left=0.7in, right=0.7in, top=0.7in, bottom=0.7in}
+\usepackage{longtable}
+\usepackage{graphicx}
+\usepackage{fancyhdr}
+\usepackage{tikz}
+\usetikzlibrary{calc}
+\usepackage{verbatim}
+\usepackage{float}
+\usepackage{xcolor}
+\usepackage{amsmath}
+
+\newcommand{\cfig}[2][0.52]{\includegraphics[width=#1\linewidth]{figs/#2}}
+\setlength{\floatsep}{4pt}
+\setlength{\textfloatsep}{6pt}
+\setlength{\abovecaptionskip}{2pt}
+\fancyhf{}
+
+\begin{document}
+
+% ==================== 封面 ====================
+\begin{titlepage}
+    \centering
+    \vspace*{2cm}
+    \Huge{\textbf{深 \ 圳 \ 大 \ 学 \ 实 \ 验  \ 报 \ 告}}\\[1.5cm]
+    {\Large\textbf{课程名称}\quad\underline{\makebox[8cm][c]{Python 程序设计}}}\\[0.5cm]
+    {\Large\noindent\makebox[3.2cm][l]{\textbf{项目名称}}
+    \underline{\makebox[8cm][c]{NumPy 图文编码与检索}}}\\[0.5cm]
+    {\Large\noindent\makebox[3.2cm][l]{\textbf{学 \quad \quad 院}}
+    \underline{\makebox[8cm][c]{人工智能学院}}}\\[0.5cm]
+    {\Large\noindent\makebox[3.2cm][l]{\textbf{专 \quad \quad 业}}
+    \underline{\makebox[8cm][c]{}}}\\[0.5cm]
+    {\Large\noindent\makebox[3.2cm][l]{\textbf{指导教师}}
+    \underline{\makebox[8cm][c]{舒婷}}}\\[0.5cm]
+    {\Large\noindent\makebox[3.2cm][l]{\textbf{报 \quad 告 \quad 人}}
+    \underline{\makebox[3cm][c]{}}\hspace{0.5cm}\textbf{学号}
+    \underline{\makebox[3cm][c]{}}}\\[0.5cm]
+    {\Large\noindent\makebox[3.2cm][l]{\textbf{实验时间}}
+    \underline{\makebox[8cm][c]{}}}\\[0.5cm]
+    {\Large\noindent\makebox[3.2cm][l]{\textbf{提交时间}}
+    \underline{\makebox[8cm][c]{}}}\\[1.5cm]
+    \vfill\Large{\textbf{教务处制}}
+\end{titlepage}
+\newpage
+
+% ==================== Objectives ====================
+\section{实验目的}
+仅用 NumPy 复现 OpenCLIP ViT-B-32 的\emph{图文双塔}：图像塔把 $[B,3,224,224]$ 编码为
+单位向量 $[B,512]$，文本塔把 $[B,77]$ 的 token 编码为 $[B,512]$；再实现余弦相似度与
+对称 CLIP 损失，用固定权重完成文搜图/图搜文检索。本实验不做训练，目标是把前向计算与
+损失公式逐项重算，与教师 FP32 参考数值对齐，从而掌握注意力、残差、归一化、EOT 池化、
+对比损失等机制的数值实现。图像部分复用已通过的 P1 编码器，本报告的完成重点在文本塔
+（TODO-07）与 CLIP 运算（TODO-08/09），并补齐可复现性与调试分析。
+
+% ==================== Overview ====================
+\section{方法概述}
+整个数据流分三段：\textbf{① 双塔编码}——图/文各自投影到共享的 512 维单位向量；
+\textbf{② 相似度}——单位向量点积即余弦分数 $[N,M]$；\textbf{③ 检索与损失}——检索按分数
+排序，损失在配对 batch 的 $[B,B]$ 分数矩阵上做双向 softmax 交叉熵。整体结构见
+图~\ref{fig:overview}。
+
+\begin{figure}[H]\centering
+\cfig[0.72]{vit_overview.png}
+\caption{OpenCLIP 双塔与对比学习总体结构（图像塔为 ViT，文本塔为因果 Transformer）。}
+\label{fig:overview}
+\end{figure}
+
+需补全九组共 45 处空位：TODO-01$\sim$06 为图像塔（复用 P1），TODO-07 为文本塔，
+TODO-08/09 为相似度与损失。核心数值约定：输入图像 patch 为 $32\times32$、$7\times7$ 个；
+线性权重按 $[out,in]$ 存储须右乘转置，而 \texttt{visual.proj} 与 \texttt{text_projection}
+是 $[in,out]$ 不转置；GELU 用 \texttt{erf} 精确式、LayerNorm $\varepsilon=10^{-5}$；
+文本用因果注意力、图像不用；全程 float32。
+
+% ==================== Implementations ====================
+\section{实现细节}
+
+\subsection{图像塔（TODO-01$\sim$06，复用 P1）}
+patchify 把 $[B,3,224,224]$ 切为 $[B,49,3072]$：reshape 成 $(B,3,7,32,7,32)$ 后交换轴序，
+块内按 C,H,W 展平。多头注意力把 $[B,N,D]$ 拆成 $[B,H,N,D/H]$，按
+$\mathrm{softmax}(QK^{\mathsf T}/\sqrt{d_h})V$ 计算并合并。TransformerBlock 做
+LayerNorm $\to$ 注意力 $\to$ 残差 $\to$ LayerNorm $\to$ MLP（$768\!\to\!3072\!\to\!768$，
+GELU）$\to$ 残差。形状链为
+$[B,3,224,224]\!\to\![B,49,3072]\!\to\![B,50,768]\!\xrightarrow{12\text{ block}}\![B,50,768]
+\!\to\!\text{CLS}\!\to\![B,768]\!\to\![B,512]$。分块与 block 结构见图~\ref{fig:patch}、\ref{fig:blk}。
+
+\begin{figure}[H]\centering
+\cfig[0.62]{patchify.png}
+\caption{Patch 切分与展平的轴顺序。}
+\label{fig:patch}
+\end{figure}
+\begin{figure}[H]\centering
+\cfig[0.62]{block.png}
+\caption{TransformerBlock 的双残差结构。}
+\label{fig:blk}
+\end{figure}
+
+\subsection{文本塔（TODO-07）}
+\texttt{embed} 查 $[49408,512]$ 词表并加 $[77,512]$ 位置编码得 $[B,77,512]$。12 个
+TransformerBlock \textbf{必须传 causal=True}：EOT（ID 49407）在句尾，只有因果遮挡才能让
+全句信息汇聚到 EOT 行。用 \texttt{np.argmax(tokens, axis=1)} 定位每行 EOT（EOT 是最大 ID），
+按行取出该位置的 512 维向量堆成 $[B,512]$，乘 $[512,512]$ 的 \texttt{text_projection}
+（不转置），最后 L2 单位化。
+
+\subsection{相似度与对称损失（TODO-08/09）}
+单位向量点积即余弦：$\mathrm{sim}=images@texts^{\mathsf T}\in\mathbb{R}^{N\times M}$。
+损失在配对 batch 上令 $N=M=B$，对角线 $(i,i)$ 为正样本：
+$\mathrm{logits}=\mathrm{sim}\cdot\exp(\texttt{logit\_scale})$，逐方向做
+$\ell_i=\log\sum_j e^{s_{ij}-m_i}-(s_{ii}-m_i)$（$m_i=\max_j s_{ij}$ 为数值稳定项），
+图$\to$文与文$\to$图两方向各取均值后再平均，返回标量。转置矩阵复用同一套行内
+softmax 代码即“对称”。
+
+% ==================== Results ====================
+\section{结果}
+在 Python 3.9、NumPy 1.26.4、Pillow 9.3.0 下运行 \texttt{python -B test.py --check}
+退出码为 0，输出如图所示：图文 embedding 与教师 FP32 参考吻合、对称损失有限且非负、
+10 个精选案例（5 文搜图 + 5 图搜文）全部通过。用参考预处理输入绕开 Pillow 驱动图像塔，
+六阶段误差见表~\ref{tab:stage}。
+
+\begin{table}[H]\centering
+\begin{tabular}{lcc}\hline
+阶段 & 最大绝对误差 & 结果\\\hline
+patches $[B,49,3072]$ & 0 & PASS\\
+input tokens $[B,50,768]$ & $6.485\times10^{-5}$ & PASS\\
+block0 & $7.987\times10^{-6}$ & PASS\\
+last tokens & $1.081\times10^{-4}$ & PASS\\
+output $[B,512]$ & $6.258\times10^{-7}$ & PASS\\\hline
+\end{tabular}
+\caption{图像塔六阶段数值核对（对教师参考）。}
+\label{tab:stage}
+\end{table}
+
+% ==================== Discussion ====================
+\section{讨论与误差分析}
+\emph{两处真实 bug。}其一，文本塔初写 \texttt{causal=False}，文本向量与参考差 0.197；
+改为 \texttt{causal=True} 后差 $3.1\times10^{-7}$——印证因果注意力是 EOT 汇聚信息的前提。
+其二，\texttt{np.sqrt(self.head\_dim)} 中 \texttt{head\_dim} 是 Python int，
+NumPy 2.x（NEP 50）下返回 float64 标量，会沿整条链传播使双塔输出变成 float64，
+在类型检查处失败；改为 \texttt{np.sqrt(np.float32(self.head\_dim))} 后，NumPy 2.2.6 下
+双塔与相似度全程 float32、误差约 $4\times10^{-7}$。
+
+\emph{环境差异非代码错误。}\texttt{requirements.txt} 声明 Pillow$\geq$10，但参考由
+Pillow 9.3.0 生成：用 11.x 自行预处理十张图时图像向量差约 $5.9\times10^{-3}$，超出
+$rtol=5\!\times\!10^{-4}/atol=5\!\times\!10^{-5}$；而用参考输入直接驱动编码器误差仅
+$6\times10^{-7}$。说明差异来自 bicubic 版本而非编码器。十案例为精选集，不代表全库准确率。
+
+% ==================== 批阅页 ====================
+\newpage
+\begin{tikzpicture}[remember picture, overlay]
+  \draw[thick]($(current page.north west)+(2cm,-3cm)$) rectangle
+    ($(current page.south east)+(-2cm,3.5cm)$);
+\end{tikzpicture}
+\vspace{1cm}
+\noindent \textbf{指导教师批阅意见：}
+\vspace{6cm}\hfill
+\vspace{1cm}
+\noindent \textbf{成绩评定：}
+\vspace{2cm}\hfill
+\vspace{1cm}
+\noindent\hfill
+\textbf{指导教师签字：}\quad\quad\quad\quad\quad\\[0.5cm]
+\hfill
+\textbf{年}\quad\quad\textbf{月}\quad\quad\textbf{日}\quad
+\vspace{1cm}
+\noindent \textbf{备注：}
+\begin{tikzpicture}[remember picture, overlay]
+  \node[anchor=north west, inner sep=0pt, text width=\dimexpr\paperwidth-4cm\relax]
+  at ($(current page.south west)+(2cm,3.1cm)$) {
+    \begin{minipage}{\dimexpr\paperwidth-4cm\relax}
+      \small\noindent
+      \textbf{注：}\;1、报告内的项目或内容设置，可根据实际情况加以调整和补充。\\[0.2cm]
+      \phantom{\textbf{注：}\;}2、教师批改学生实验报告时间应在学生提交实验报告时间后 10 日内。
+    \end{minipage}
+  };
+\end{tikzpicture}
+
+\end{document}
