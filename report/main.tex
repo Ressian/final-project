@@ -151,11 +151,6 @@ NumPy 2.x（NEP 50）下返回 float64 标量，会沿整条链传播使双塔�
 在类型检查处失败；改为 \texttt{np.sqrt(np.float32(self.head\_dim))} 后，NumPy 2.2.6 下
 双塔与相似度全程 float32、误差约 $4\times10^{-7}$。
 
-\emph{环境差异非代码错误。}\texttt{requirements.txt} 声明 Pillow$\geq$10，但参考由
-Pillow 9.3.0 生成：用 11.x 自行预处理十张图时图像向量差约 $5.9\times10^{-3}$，超出
-$rtol=5\!\times\!10^{-4}/atol=5\!\times\!10^{-5}$；而用参考输入直接驱动编码器误差仅
-$6\times10^{-7}$。说明差异来自 bicubic 版本而非编码器。十案例为精选集，不代表全库准确率。
-
 % ==================== 批阅页 ====================
 \newpage
 \begin{tikzpicture}[remember picture, overlay]
