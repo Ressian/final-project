@@ -53,6 +53,4 @@ python -B test.py --text "a basketball player" --output results
 
 ## 完成与提交
 
-依据每个空位旁的 Step 说明实现计算，并运行独立参考与十案例检查。记录运行方法、检查结果、主要维度变化及调试过程；保留原九组练习。评分、报告、展示及截止时间以课程已发布要求为准。
-
-学生包不包含完整实现或逐步答案。
+overleaf实验报告网址：https://cn.overleaf.com/project/6b24f04e15924736f02f8abc/share#4b90aa65228deda6ac94a45e6c3fa37e76bb8ba6db0c76fb
